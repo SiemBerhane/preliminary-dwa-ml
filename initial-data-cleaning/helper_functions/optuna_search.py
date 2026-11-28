@@ -30,6 +30,7 @@ class OptunaSearchConfig:
     window_sizes: tuple[int, ...] = (3, 5, 7)
     scaler_names: tuple[str, ...] = ("minmax", "standard")
     gaussian_std_range: tuple[float, float] = (1.0, 10.0)
+    kfolds: int = 5
     batch_size: int = 4
     epochs: int = 10
     patience: int = 100
@@ -50,6 +51,7 @@ class OptunaSearchConfig:
             size < 1 or size % 2 == 0 for size in self.window_sizes
         ):
             raise ValueError("window_sizes must contain positive odd integers.")
+        
         low, high = self.gaussian_std_range
         if low <= 0 or high < low:
             raise ValueError(
@@ -61,6 +63,7 @@ class OptunaSearchConfig:
             )
         if not self.scaler_names:
             raise ValueError("At least one scaler must be configured.")
+        
         unknown_scalers = set(self.scaler_names) - SCALERS.keys()
         if unknown_scalers:
             raise ValueError(f"Unknown scalers: {sorted(unknown_scalers)}")
@@ -115,10 +118,16 @@ def _make_loader(data, max_len, config, shuffle):
         batch_size=config.batch_size,
     )
 
+def _compute_f1_score(precision, recall):
+    """Compute the F1 score given precision and recall values."""
+    if precision + recall == 0:
+        return 0.0
+    return (2 * precision * recall) / (precision + recall)
+
 
 def make_objective(data, config=OptunaSearchConfig()):
     """Create an Optuna objective that minimizes validation peak-bin error."""
-    data = data.copy()
+    data = data.copy() # if max_records is not set, take entire dataset; otherwise, take first max_records rows
     if config.max_records is not None:
         data = data.iloc[:config.max_records].copy()
     max_len = int(data["freq"].map(len).max())
@@ -166,21 +175,39 @@ def make_objective(data, config=OptunaSearchConfig()):
                 patience=config.patience,
                 positive_weight=config.positive_weight,
             )
-            metrics = training_testing.evaluate_peak_metrics(
-                str(model_path), validation_loader
+            metrics = training_testing.test_keras_model(
+                str(model_path), validation_loader, batch_size=config.batch_size
             )
+
+
+        train_f1_score = _compute_f1_score(
+            history["peak_precision"][-1], history["peak_recall"][-1]
+        )
+        trial.set_user_attr("training_f1_score", float(train_f1_score))
 
         trial.set_user_attr("training_time", float(training_time))
         trial.set_user_attr(
             "training_bin_error", float(history["peak_bin_error"][-1])
         )
+        trial.set_user_attr(
+            "training_peak_precision", float(history["peak_precision"][-1])
+        )
+        trial.set_user_attr(
+            "training_peak_recall", float(history["peak_recall"][-1])
+        )
+
         for name, value in metrics.items():
             trial.set_user_attr(
                 f"validation_{name}",
                 None if value is None else float(value),
             )
 
-        return float(metrics["mean_peak_bin_error"])
+        val_f1_score = _compute_f1_score(
+            metrics["peak_precision"], metrics["peak_recall"]
+        )
+        trial.set_user_attr("validation_f1_score", float(val_f1_score))
+
+        return float(metrics["peak_bin_error"])
 
     return objective
 

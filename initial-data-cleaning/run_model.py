@@ -9,8 +9,7 @@ os.environ['TF_DETERMINISTIC_OPS'] = '1'
 os.environ['TF_XLA_FLAGS'] = '--tf_xla_enable_xla_devices=false'
 os.environ['TF_XLA_AUTO_JIT'] = '0'
 
-from helper_functions import prepare_data
-from helper_functions import training_testing
+from helper_functions import prepare_data, training_testing, optuna_search
 from models import sig2sig_unet
 
 from matplotlib import pyplot as plt
@@ -20,7 +19,7 @@ import random
 
 from scipy.signal import windows
 
-import torch
+# import torch
 import tensorflow as tf
 from sklearn.model_selection import train_test_split
 
@@ -35,8 +34,7 @@ if gpus:
     except RuntimeError as e:
         print(e)
 
-from torch.utils.data import DataLoader
-from torch.utils.data import TensorDataset, random_split
+from torch.utils.data import DataLoader, TensorDataset
 
 
 def prepare_scan_data(raw_path, proc_path, stage, dataset_name):
@@ -137,6 +135,9 @@ def split_data(df, test_frac=0.2, random_state=42):
         df (pd.DataFrame): The input DataFrame to be split.
         test_frac (float): Fraction held out. Defaults to 0.2.
         random_state (int): Seed used to make the split reproducible.
+
+    Returns:
+        tuple [pd.DataFrame, pd.DataFrame]: A tuple containing the training and held-out DataFrames.
     """
 
     df_train, df_test = train_test_split(
@@ -327,100 +328,58 @@ if __name__ == "__main__":
         print(f"Preparing dataset and saving to datasets/{dataset_name}.pkl")
         df = prepare_scan_data(raw_path, proc_path, stage, dataset_name)
     
+    # data centric testing
+    # 0.6 train, 0.2 val, 0.2 test as optuna performs [0.8,0.2] split for train-val
+    df_train, df_test = split_data(df, test_frac=0.2, random_state=42)
+
+    search_config = optuna_search.OptunaSearchConfig(
+        n_trials=2,
+        max_records=32,
+        validation_fraction=0.25,
+        random_seed=42,
+        window_sizes= np.arange(3, 25, 2),
+        gaussian_stddevs=np.linspace(1.0, 20, num=10),
+        batch_size=32,
+        epochs=100,
+        patience=5,
+        learning_rate=0.001,
+        positive_weight=200.0,
+    )
+
+    study = optuna_search.run_optuna_search(df_train, search_config)
+    file_text = f"Best validation bin error: {study.best_value:.2f}"
+    file_text += f"\nBest preprocessing pipeline: {study.best_params}"
+
+    trials_df = study.trials_dataframe(
+        attrs=("number", "value", "params", "user_attrs", "state")
+    )
+    sorted_trials_df = trials_df.sort_values(by="value", ascending=False)
+    with open("test_optuna_search_results.txt", "w") as f:
+        f.write(file_text)
+        f.write("\n\n")
+        f.write(sorted_trials_df.to_string())
 
 
+    # #add experimentation methods
+    # low, high, n = 3, 51, 5  # inclusive range
+    # win_lens = random.sample(range(low | 1, high + 1, 2), k=n) # length values for gaussian window, must be odd
+    # win_stds = random.sample(range(low, high), k=n)
+    # # win_values = [windows.gaussian(win_len, std=win_std) for win_len in win_lens for win_std in win_stds]
+    # include_lengths_options = True
+    # scaler = preprocessing.MinMaxScaler
+    # len_normalisation = True
+    # ampl_smoothing = "smooth"
     
+    # count = 0 # for labelling model iterations
 
+    # batch_size = 32
+    # patience = 8
+    # epochs = 100 # keep it large, early stopping will handle the actual number of epochs
+    # loss_class = tf.keras.losses.BinaryCrossentropy
+    # optimiser_class = tf.keras.optimizers.AdamW
+    # # optimisers = [tf.keras.optimizers.AdamW, tf.keras.optimizers.Adam, tf.keras.optimizers.SGD]
+    # # losses=[tf.keras.losses.BinaryCrossentropy, 
+    # #         tf.keras.losses.Dice, tf.keras.losses.BinaryFocalCrossentropy]
 
-
-
-
-
-
-    #add experimentation methods
-    low, high, n = 3, 51, 5  # inclusive range
-    win_lens = random.sample(range(low | 1, high + 1, 2), k=n) # length values for gaussian window, must be odd
-    win_stds = random.sample(range(low, high), k=n)
-    # win_values = [windows.gaussian(win_len, std=win_std) for win_len in win_lens for win_std in win_stds]
-    include_lengths_options = True
-    scaler = preprocessing.MinMaxScaler
-    len_normalisation = True
-    ampl_smoothing = "smooth"
-    
-    count = 0 # for labelling model iterations
-
-    batch_size = 32
-    patience = 8
-    epochs = 100 # keep it large, early stopping will handle the actual number of epochs
-    loss_class = tf.keras.losses.BinaryCrossentropy
-    optimiser_class = tf.keras.optimizers.AdamW
-    # optimisers = [tf.keras.optimizers.AdamW, tf.keras.optimizers.Adam, tf.keras.optimizers.SGD]
-    # losses=[tf.keras.losses.BinaryCrossentropy, 
-    #         tf.keras.losses.Dice, tf.keras.losses.BinaryFocalCrossentropy]
-
-    results_df = pd.DataFrame(columns=["Name", "Training Loss", "Training Mean IOU", 
-                                       "Testing Loss", "Testing Mean IOU", "Window length", 
-                                       "Window standard deviation", "Training Time (s)"])
-
-    max_len = df["freq"].apply(len).max()
-    count = 0
-    # winlens, scalers, lennorm
-    for win_len in win_lens:
-        for win_std in win_stds:
-            win_values = windows.gaussian(win_len, std=win_std)
-
-            if scaler is not None:
-                freq_scaler = scaler() 
-                scaler_name = type(freq_scaler).__name__
-            else:
-                freq_scaler = None
-                scaler_name = "None"
-
-            if len_normalisation:
-                df['length'] = normalise_lengths(df['length'].values)
-
-            df['res_freq_map'] = add_res_freq_map(df, window_values=win_values)
-            df_train, df_test = split_data(df, test_frac=0.2)
-            df_train["freq"], df_test["freq"] = scale_data(df_train["freq"], df_test["freq"], freq_scaler)
-
-            dloader_train, win_size, channel = prepare_torch_datasets(df_train, max_len, is_sig2sig=True, include_lengths=include_lengths_options, ampl_proc=ampl_smoothing)
-            dloader_test, _, _ = prepare_torch_datasets(df_test, max_len, is_sig2sig=True, include_lengths=include_lengths_options, ampl_proc=ampl_smoothing)
-            
-            model = sig2sig_unet(win_size, channel)
-                                            
-            model_name = f"UNet_model_{count}_win_len_{win_len}_win_std_{win_std}"
-            save_model_path = f"UNet/models/prelim_testing/{model_name}.keras"
-            
-            # Train the model
-            optimiser = optimiser_class()
-            loss = loss_class()
-            history, training_time = train_model(model, dloader_train, epochs, save_model_path, optimiser, loss, batch_size, patience)
-
-            hist_keys = list(history.keys())
-            loss_key = hist_keys[0]
-            metric_key = hist_keys[1]
-            # Plot training history
-            plot_history(loss_key, history, f"UNet/figures/loss/training_loss_plot_{count}.png")
-            plot_history(metric_key, history, f"UNet/figures/metric/meaniou_plot_{count}.png")
-            
-            print(f"Training completed in {training_time:.2f} seconds for experiment {count}.")
-            
-            # Test the model
-            testing = test_model(save_model_path, dloader_test, batch_size)
-            print(f"Testing results for experiment {count}\n Loss: {testing[0]} \n Mean IOU: {testing[1]}")
-
-            results_dict = {
-                "Name": model_name,
-                "Training Loss": history[loss_key][-1],
-                "Training Mean IOU": history[metric_key][-1],
-                "Testing Loss": testing[0],
-                "Testing Mean IOU": testing[1],
-                "Window length": win_len,
-                "Window standard deviation": win_std,
-                "Training Time (s)": training_time
-            }
-            results_df = pd.concat([results_df, pd.DataFrame([results_dict])], ignore_index=True)
-            count += 1
-
-    results_df.to_csv("UNet/metrics/prelim_testing_results.csv", index=False)
+    # # results_df.to_csv("UNet/metrics/prelim_testing_results.csv", index=False)
                                                                             
