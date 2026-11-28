@@ -264,10 +264,19 @@ class MaskedPeakBinError(tf.keras.metrics.Metric):
 
         valid_samples = tf.cast(tf.reduce_max(weights, axis=-1) > 0.0, tf.bool)
         masked_predicted = tf.where(weights > 0.0, y_pred, tf.constant(-1e9, y_pred.dtype))
-        masked_target = tf.where(weights > 0.0, y_true, tf.constant(-1e9, y_true.dtype))
+        # masked_target = tf.where(weights > 0.0, y_true, tf.constant(-1e9, y_true.dtype))
 
         predicted_indices = tf.cast(tf.argmax(masked_predicted, axis=-1), tf.float32)
-        target_indices = tf.cast(tf.argmax(masked_target, axis=-1), tf.float32)
+
+        clean_target = tf.where(weights > 0.0, y_true, tf.zeros_like(y_true)) # if condition is true, select y_true, else select 0. This ensures that the target is zeroed out in padded regions, which is important for calculating the center of mass correctly.
+        indices = tf.cast(tf.range(tf.shape(clean_target)[-1]), tf.float32)
+
+        # Center of mass = sum(i * y[i]) / sum(y[i]) - works with both binary and gaussian windows
+        target_indices = tf.math.divide_no_nan(
+            tf.reduce_sum(clean_target * indices, axis=-1),
+            tf.reduce_sum(clean_target, axis=-1),
+        )
+        # target_indices = tf.cast(tf.argmax(masked_target, axis=-1), tf.float32)
         bin_errors = tf.abs(predicted_indices - target_indices)
         bin_errors = tf.boolean_mask(bin_errors, valid_samples)
 

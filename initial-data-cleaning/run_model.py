@@ -129,16 +129,19 @@ def add_res_freq_map(df, window_values=[0.2, 0.8, 1.0, 0.8, 0.2]):
 
     return prepare_data.create_res_freq_map(freq, rounded_res_freq, step, window_values)
 
-def split_data(df, test_frac=0.2):
+def split_data(df, test_frac=0.2, random_state=42):
     """
-    Splits the DataFrame into training and testing sets based on the specified test fraction.
+    Splits the DataFrame into training and held-out sets.
     
     Args:
         df (pd.DataFrame): The input DataFrame to be split.
-        test_frac (float): Fraction of the data to be used for testing. Default is 0.2 (80% test, 20% train).
+        test_frac (float): Fraction held out. Defaults to 0.2.
+        random_state (int): Seed used to make the split reproducible.
     """
 
-    df_train, df_test = train_test_split(df, test_size=test_frac, random_state=42)
+    df_train, df_test = train_test_split(
+        df, test_size=test_frac, random_state=random_state
+    )
     return (df_train, df_test)
 
 def baseline_subtract(freqs, ampls):
@@ -234,7 +237,18 @@ def normalise_lengths(lengths):
     """
     return lengths / np.max(lengths)
 
-def prepare_torch_datasets(df, max_len, is_sig2sig=True, include_lengths=False, ampl_proc="raw", is_freq_scaled=False, is_ampl_scaled=False, is_length_scaled=False, shuffle=True):
+def prepare_torch_datasets(
+    df,
+    max_len,
+    is_sig2sig=True,
+    include_lengths=False,
+    ampl_proc="raw",
+    is_freq_scaled=False,
+    is_ampl_scaled=False,
+    is_length_scaled=False,
+    shuffle=True,
+    batch_size=32,
+):
     """
     Prepares PyTorch datasets and dataloaders from a pandas DataFrame.
 
@@ -247,6 +261,7 @@ def prepare_torch_datasets(df, max_len, is_sig2sig=True, include_lengths=False, 
         is_freq_scaled (bool): Whether the frequency data is scaled.
         is_ampl_scaled (bool): Whether the amplitude data is scaled.
         shuffle (bool): Whether to shuffle batches during training.
+        batch_size (int): Number of samples per batch.
 
     Returns:
         dloader (torch.utils.data.DataLoader): PyTorch DataLoader.
@@ -264,7 +279,7 @@ def prepare_torch_datasets(df, max_len, is_sig2sig=True, include_lengths=False, 
         is_length_scaled=is_length_scaled
     )
     dataset = TensorDataset(X_padded, y_tensor, sample_weights)
-    dloader = DataLoader(dataset, batch_size=32, shuffle=shuffle)
+    dloader = DataLoader(dataset, batch_size=batch_size, shuffle=shuffle)
     return (dloader, X_padded.shape[1], X_padded.shape[2])
 
 def train_model(model, dloader_train, epochs, save_model_path, optim, loss, batch_size, patience):
@@ -312,6 +327,15 @@ if __name__ == "__main__":
         print(f"Preparing dataset and saving to datasets/{dataset_name}.pkl")
         df = prepare_scan_data(raw_path, proc_path, stage, dataset_name)
     
+
+
+    
+
+
+
+
+
+
 
     #add experimentation methods
     low, high, n = 3, 51, 5  # inclusive range

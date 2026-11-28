@@ -28,10 +28,14 @@ def train_keras_model(model, data_loader, epochs, save_model_path, optim, loss,
     
     Returns:
         Tuple containing:
-            history: Training history.
-            training_time: Time taken to train the model.
+            - history: Training history.
+            - training_time: Time taken to train the model.
 
-        history[0] contains loss, history[1] contains metric
+        history is a dictionary containing the training loss and metrics with the following keys:
+            - "loss": Training loss.
+            - "peak_bin_error": Mean bin error for peak predictions.
+            - "peak_precision": Precision of the model's peak predictions.
+            - "peak_recall": Recall of the model's peak predictions.
     
     """
 
@@ -80,9 +84,9 @@ def test_keras_model(model_path, data_loader, batch_size):
     testing = model.evaluate(data_loader, batch_size=batch_size)
     return {
         "loss": testing[0],
-        "peak_bin_error": testing[1],
+        "peak_recall": testing[1],
         "peak_precision": testing[2],
-        "peak_recall": testing[3]
+        "peak_bin_error": testing[3]
     }
 
 
