@@ -7,6 +7,7 @@ import optuna
 import pandas as pd
 from scipy.signal.windows import gaussian
 from sklearn import preprocessing
+from sklearn.metrics import precision_recall_curve
 import torch
 
 import run_model
@@ -41,16 +42,29 @@ class OptunaSearchConfig:
 
     # Validation of configuration values, called automatically after initialization
     def __post_init__(self):
+        try:
+            window_sizes = tuple(self.window_sizes)
+        except TypeError as error:
+            raise ValueError(
+                "window_sizes must contain positive odd integers."
+            ) from error
+        if not window_sizes or any(
+            not isinstance(size, (int, np.integer))
+            or size < 1
+            or size % 2 == 0
+            for size in window_sizes
+        ):
+            raise ValueError("window_sizes must contain positive odd integers.")
+        object.__setattr__(
+            self, "window_sizes", tuple(int(size) for size in window_sizes)
+        )
+
         if self.n_trials < 1:
             raise ValueError("n_trials must be positive.")
         if self.max_records is not None and self.max_records < 2:
             raise ValueError("max_records must allow a train/validation split.")
         if not 0.0 < self.validation_fraction < 1.0:
             raise ValueError("validation_fraction must be between 0 and 1.")
-        if not self.window_sizes or any(
-            size < 1 or size % 2 == 0 for size in self.window_sizes
-        ):
-            raise ValueError("window_sizes must contain positive odd integers.")
         
         low, high = self.gaussian_std_range
         if low <= 0 or high < low:
@@ -125,6 +139,59 @@ def _compute_f1_score(precision, recall):
     return (2 * precision * recall) / (precision + recall)
 
 
+def _best_f1_threshold(model, data_loader, target_threshold=0.5):
+    """Find the F1-maximizing prediction threshold across valid target bins."""
+    true_parts = []
+    score_parts = []
+
+    for inputs, targets, sample_weights in data_loader:
+        predictions = model.predict(
+            inputs.detach().cpu().numpy(), verbose=0
+        )
+        targets = targets.detach().cpu().numpy()
+        sample_weights = sample_weights.detach().cpu().numpy()
+
+        if targets.ndim == 3:
+            targets = np.squeeze(targets, axis=-1)
+        if predictions.ndim == 3:
+            predictions = np.squeeze(predictions, axis=-1)
+        if sample_weights.ndim == 3:
+            sample_weights = np.squeeze(sample_weights, axis=-1)
+
+        if targets.shape != predictions.shape or targets.shape != sample_weights.shape:
+            raise ValueError(
+                "Targets, predictions, and sample weights must have matching shapes."
+            )
+
+        valid = sample_weights > 0
+        if np.any(valid):
+            true_parts.append(
+                (targets[valid] >= target_threshold).astype(np.uint8)
+            )
+            score_parts.append(predictions[valid])
+
+    if not true_parts:
+        raise ValueError("Training data contains no valid target bins.")
+
+    y_true = np.concatenate(true_parts)
+    y_score = np.concatenate(score_parts)
+    if not np.any(y_true) or np.all(y_true):
+        raise ValueError(
+            "Training data must contain both positive and negative valid bins."
+        )
+
+    precisions, recalls, thresholds = precision_recall_curve(y_true, y_score)
+    denominator = precisions[:-1] + recalls[:-1]
+    f1_scores = np.divide(
+        2 * precisions[:-1] * recalls[:-1],
+        denominator,
+        out=np.zeros_like(denominator),
+        where=denominator > 0,
+    )
+    best_idx = np.argmax(f1_scores)
+    return float(thresholds[best_idx]), float(f1_scores[best_idx])
+
+
 def make_objective(data, config=OptunaSearchConfig()):
     """Create an Optuna objective that minimizes validation peak-bin error."""
     data = data.copy() # if max_records is not set, take entire dataset; otherwise, take first max_records rows
@@ -175,8 +242,13 @@ def make_objective(data, config=OptunaSearchConfig()):
                 patience=config.patience,
                 positive_weight=config.positive_weight,
             )
-            metrics = training_testing.test_keras_model(
-                str(model_path), validation_loader, batch_size=config.batch_size
+            best_threshold, training_best_f1 = _best_f1_threshold(
+                model, train_loader
+            )
+            threshold_metrics = training_testing.evaluate_peak_metrics(
+                str(model_path),
+                validation_loader,
+                threshold=best_threshold,
             )
 
 
@@ -184,6 +256,8 @@ def make_objective(data, config=OptunaSearchConfig()):
             history["peak_precision"][-1], history["peak_recall"][-1]
         )
         trial.set_user_attr("training_f1_score", float(train_f1_score))
+        trial.set_user_attr("training_best_f1_score", training_best_f1)
+        trial.set_user_attr("best_threshold", best_threshold)
 
         trial.set_user_attr("training_time", float(training_time))
         trial.set_user_attr(
@@ -196,24 +270,24 @@ def make_objective(data, config=OptunaSearchConfig()):
             "training_peak_recall", float(history["peak_recall"][-1])
         )
 
-        for name, value in metrics.items():
+        for name, value in threshold_metrics.items():
             trial.set_user_attr(
                 f"validation_{name}",
                 None if value is None else float(value),
             )
 
         val_f1_score = _compute_f1_score(
-            metrics["peak_precision"], metrics["peak_recall"]
+            threshold_metrics["peak_precision"], threshold_metrics["peak_recall"]
         )
         trial.set_user_attr("validation_f1_score", float(val_f1_score))
 
-        return float(metrics["peak_bin_error"])
+        return float(threshold_metrics["mean_peak_bin_error"])
 
     return objective
 
 
 def run_optuna_search(data, config=OptunaSearchConfig()):
-    """Run a seeded Optuna study and return the completed study."""
+    """Run a seeded search; the best threshold is stored in study.user_attrs."""
     study = optuna.create_study(
         direction="minimize",
         sampler=optuna.samplers.TPESampler(seed=config.random_seed),
@@ -222,5 +296,9 @@ def run_optuna_search(data, config=OptunaSearchConfig()):
         make_objective(data, config),
         n_trials=config.n_trials,
         gc_after_trial=True,
+    )
+    study.set_user_attr(
+        "best_threshold",
+        float(study.best_trial.user_attrs["best_threshold"]),
     )
     return study

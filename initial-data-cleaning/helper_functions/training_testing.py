@@ -11,7 +11,7 @@ import numpy as np
 import time
 
 def train_keras_model(model, data_loader, epochs, save_model_path, optim, loss,
-                      batch_size, patience, positive_weight=200.0):
+                      batch_size, patience, positive_weight=200.0, threshold=0.5):
 
     """"
     Trains keras model. Implements early stopping and saves the model to the specified path.
@@ -47,8 +47,8 @@ def train_keras_model(model, data_loader, epochs, save_model_path, optim, loss,
     model.compile(optimizer=optim,
                 loss=loss,
                 weighted_metrics=[
-                    MaskedPeakRecall(threshold=0.5),
-                    MaskedPeakPrecision(threshold=0.5),
+                    MaskedPeakRecall(threshold=threshold),
+                    MaskedPeakPrecision(threshold=threshold),
                     MaskedPeakBinError(),
                 ])
 
