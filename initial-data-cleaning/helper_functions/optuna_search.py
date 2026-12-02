@@ -21,6 +21,19 @@ SCALERS = {
     "standard": preprocessing.StandardScaler,
 }
 
+OPTIMIZERS = {
+    "adam": tf.keras.optimizers.Adam,
+    "adamw": tf.keras.optimizers.AdamW,
+    "rmsprop": tf.keras.optimizers.RMSprop,
+    "sgd": tf.keras.optimizers.SGD,
+}
+
+LOSSES = {
+    "binary_crossentropy": models.MaskedWeightedBinaryCrossentropy,
+    "mean_squared_error": tf.keras.losses.MeanSquaredError,
+}
+WINDOW_TYPES = ("gaussian", "binary")
+
 
 @dataclass(frozen=True)
 class OptunaSearchConfig:
@@ -29,13 +42,20 @@ class OptunaSearchConfig:
     validation_fraction: float = 0.25
     random_seed: int = 42
     window_sizes: tuple[int, ...] = (3, 5, 7)
+    window_types: tuple[str, ...] = WINDOW_TYPES
     scaler_names: tuple[str, ...] = ("minmax", "standard")
     gaussian_std_range: tuple[float, float] = (1.0, 10.0)
     kfolds: int = 5
     batch_size: int = 4
-    epochs: int = 10
-    patience: int = 100
-    learning_rate: float = 0.001
+    epochs: int = 100
+    patience: int = 6
+    learning_rate: float | None = None
+    learning_rate_range: tuple[float, float] = (1e-5, 1e-2)
+    optimizer_names: tuple[str, ...] = ("adam", "rmsprop", "sgd")
+    loss_names: tuple[str, ...] = (
+        "binary_crossentropy",
+        "mean_squared_error",
+    )
     positive_weight: float = 200.0
     include_lengths: bool = True
     ampl_proc: str = "bg_sub"
@@ -58,6 +78,13 @@ class OptunaSearchConfig:
         object.__setattr__(
             self, "window_sizes", tuple(int(size) for size in window_sizes)
         )
+        if not self.window_types:
+            raise ValueError("At least one window type must be configured.")
+        unknown_window_types = set(self.window_types) - set(WINDOW_TYPES)
+        if unknown_window_types:
+            raise ValueError(
+                f"Unknown window types: {sorted(unknown_window_types)}"
+            )
 
         if self.n_trials < 1:
             raise ValueError("n_trials must be positive.")
@@ -75,6 +102,23 @@ class OptunaSearchConfig:
             raise ValueError(
                 "batch_size and epochs must be positive; patience nonnegative."
             )
+        learning_rate_low, learning_rate_high = self.learning_rate_range
+        if learning_rate_low <= 0 or learning_rate_high < learning_rate_low:
+            raise ValueError(
+                "learning_rate_range must contain positive ordered bounds."
+            )
+        if self.learning_rate is not None and self.learning_rate <= 0:
+            raise ValueError("learning_rate must be positive when specified.")
+        if not self.optimizer_names:
+            raise ValueError("At least one optimizer must be configured.")
+        unknown_optimizers = set(self.optimizer_names) - OPTIMIZERS.keys()
+        if unknown_optimizers:
+            raise ValueError(f"Unknown optimizers: {sorted(unknown_optimizers)}")
+        if not self.loss_names:
+            raise ValueError("At least one loss function must be configured.")
+        unknown_losses = set(self.loss_names) - LOSSES.keys()
+        if unknown_losses:
+            raise ValueError(f"Unknown loss functions: {sorted(unknown_losses)}")
         if not self.scaler_names:
             raise ValueError("At least one scaler must be configured.")
         
@@ -83,9 +127,30 @@ class OptunaSearchConfig:
             raise ValueError(f"Unknown scalers: {sorted(unknown_scalers)}")
 
 
+def _suggest_model_parameters(trial, config):
+    learning_rate = config.learning_rate
+    if learning_rate is None:
+        learning_rate = trial.suggest_float(
+            "learning_rate",
+            config.learning_rate_range[0],
+            config.learning_rate_range[1],
+            log=True,
+        )
+
+    optimizer_name = trial.suggest_categorical(
+        "optimizer", config.optimizer_names
+    )
+    loss_name = trial.suggest_categorical("loss_function", config.loss_names)
+
+    return (
+        OPTIMIZERS[optimizer_name](learning_rate=learning_rate),
+        LOSSES[loss_name](),
+    )
+
+
 def _window_values(trial, config):
     window_type = trial.suggest_categorical(
-        "window_type", ("gaussian", "binary")
+        "window_type", config.window_types
     )
     window_size = trial.suggest_categorical(
         "window_size", config.window_sizes
@@ -125,7 +190,7 @@ def _make_loader(data, max_len, config, shuffle):
         is_sig2sig=True,
         include_lengths=config.include_lengths,
         ampl_proc=config.ampl_proc,
-        is_freq_scaled=True,
+        is_freq_scaled=True, # currently, no option to not scale ampl and freq, would need to change these lines if want to add that option
         is_ampl_scaled=True,
         is_length_scaled=config.include_lengths,
         shuffle=shuffle,
@@ -140,7 +205,9 @@ def _compute_f1_score(precision, recall):
 
 
 def _best_f1_threshold(model, data_loader, target_threshold=0.5):
-    """Find the F1-maximizing prediction threshold across valid target bins."""
+    """Find the F1-maximizing prediction threshold across valid target bins. 
+    Used to compute validation set metrics for more accurate evaluation of model performance."""
+
     true_parts = []
     score_parts = []
 
@@ -180,6 +247,7 @@ def _best_f1_threshold(model, data_loader, target_threshold=0.5):
             "Training data must contain both positive and negative valid bins."
         )
 
+    # used to compute the threshold that maximises F1 score, is used to calculate validation metrics
     precisions, recalls, thresholds = precision_recall_curve(y_true, y_score)
     denominator = precisions[:-1] + recalls[:-1]
     f1_scores = np.divide(
@@ -200,6 +268,12 @@ def make_objective(data, config=OptunaSearchConfig()):
     max_len = int(data["freq"].map(len).max())
 
     def objective(trial):
+        """
+        Objective function for Optuna hyperparameter optimization.
+        This function trains a model with hyperparameters suggested by the trial, evaluates it on the validation set, and returns the mean peak bin error.
+        
+        Optimises for the mean peak bin error on the validation set, but also stores other metrics in trial.user_attrs for analysis.
+        """
         tf.keras.backend.clear_session()
         tf.keras.utils.set_random_seed(config.random_seed)
         torch.manual_seed(config.random_seed)
@@ -226,6 +300,7 @@ def make_objective(data, config=OptunaSearchConfig()):
             validation, max_len, config, shuffle=False
         )
         model = models.sig2sig_unet(win_size, channel)
+        optimizer, loss = _suggest_model_parameters(trial, config)
 
         with TemporaryDirectory(prefix="dwa-optuna-") as temp_dir:
             model_path = Path(temp_dir) / "model.keras"
@@ -234,10 +309,8 @@ def make_objective(data, config=OptunaSearchConfig()):
                 data_loader=train_loader,
                 epochs=config.epochs,
                 save_model_path=str(model_path),
-                optim=tf.keras.optimizers.Adam(
-                    learning_rate=config.learning_rate
-                ),
-                loss=tf.keras.losses.BinaryCrossentropy(),
+                optim=optimizer,
+                loss=loss,
                 batch_size=config.batch_size,
                 patience=config.patience,
                 positive_weight=config.positive_weight,

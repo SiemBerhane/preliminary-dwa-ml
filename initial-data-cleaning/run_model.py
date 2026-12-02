@@ -312,7 +312,7 @@ def plot_history(key, history, save_path):
 if __name__ == "__main__":
     if len(tf.config.list_physical_devices("GPU")) == 0:
         print("No GPU found...")
-        # exit(1)
+        exit(1)
     else:
         print("GPU found. Proceeding with training...")
         
@@ -338,49 +338,28 @@ if __name__ == "__main__":
         validation_fraction=0.25,
         random_seed=42,
         window_sizes= np.arange(3, 25, 2),
-        gaussian_stddevs=np.linspace(1.0, 20, num=10),
+        gaussian_std_range=(1, 30),
         batch_size=32,
-        epochs=100,
+        epochs=10,
         patience=5,
-        learning_rate=0.001,
         positive_weight=200.0,
     )
 
     study = optuna_search.run_optuna_search(df_train, search_config)
     file_text = f"Best validation bin error: {study.best_value:.2f}"
     file_text += f"\nBest preprocessing pipeline: {study.best_params}"
+    file_text += f"\nBest trial: {study.best_trial}"
 
     trials_df = study.trials_dataframe(
         attrs=("number", "value", "params", "user_attrs", "state")
     )
     sorted_trials_df = trials_df.sort_values(by="value", ascending=False)
-    with open("test_optuna_search_results.txt", "w") as f:
+    with open("UNet/optuna_search_results/data_processing/text_files/test_optuna_search_results.txt", "w") as f:
         f.write(file_text)
         f.write("\n\n")
+
+    with open("UNet/optuna_search_results/data_processing/dataframes/test_optuna_search_results.txt", "w") as f:
         f.write(sorted_trials_df.to_string())
 
+    df_test.to_pickle("datasets/test_df/testing_test_df.pkl")
 
-
-    # #add experimentation methods
-    # low, high, n = 3, 51, 5  # inclusive range
-    # win_lens = random.sample(range(low | 1, high + 1, 2), k=n) # length values for gaussian window, must be odd
-    # win_stds = random.sample(range(low, high), k=n)
-    # # win_values = [windows.gaussian(win_len, std=win_std) for win_len in win_lens for win_std in win_stds]
-    # include_lengths_options = True
-    # scaler = preprocessing.MinMaxScaler
-    # len_normalisation = True
-    # ampl_smoothing = "smooth"
-    
-    # count = 0 # for labelling model iterations
-
-    # batch_size = 32
-    # patience = 8
-    # epochs = 100 # keep it large, early stopping will handle the actual number of epochs
-    # loss_class = tf.keras.losses.BinaryCrossentropy
-    # optimiser_class = tf.keras.optimizers.AdamW
-    # # optimisers = [tf.keras.optimizers.AdamW, tf.keras.optimizers.Adam, tf.keras.optimizers.SGD]
-    # # losses=[tf.keras.losses.BinaryCrossentropy, 
-    # #         tf.keras.losses.Dice, tf.keras.losses.BinaryFocalCrossentropy]
-
-    # # results_df.to_csv("UNet/metrics/prelim_testing_results.csv", index=False)
-                                                                            
