@@ -34,11 +34,17 @@ class MaskedWeightedBinaryCrossentropy(tf.keras.losses.Loss):
         self.positive_weight = float(positive_weight)
 
     def get_config(self):
+        """
+        Returns the config of the loss function, and adds the positive_weight.
+        """
         config = super().get_config()
         config["positive_weight"] = self.positive_weight
         return config
 
     def call(self, y_true, y_pred):
+        """"
+        Computes the binary cross-entropy loss for each bin, with positive bins weighted more heavily.
+        """
         y_true = tf.cast(y_true, tf.float32)
         y_pred = tf.cast(y_pred, tf.float32)
         epsilon = tf.keras.backend.epsilon()
@@ -52,17 +58,23 @@ class MaskedWeightedBinaryCrossentropy(tf.keras.losses.Loss):
         negative_loss = (1.0 - y_true) * -tf.math.log1p(-y_pred)
         return positive_loss + negative_loss
 
+    # This function is called by keras, and is responsible for applying the sample_weight mask and returning a single scalar loss value.
+    # We override it to ensure that the sample_weight is applied correctly, and that the loss is averaged over the valid samples.
     def __call__(self, y_true, y_pred, sample_weight=None, **kwargs):
+        """
+        This function is called by keras, and is responsible for applying the sample_weight mask and returning a single scalar loss value.
+        We override it to ensure that the sample_weight is applied correctly, and that the loss is averaged over the valid samples.
+        """
         y_true = tf.cast(y_true, tf.float32)
         y_pred = tf.cast(y_pred, tf.float32)
-        per_bin_loss = self.call(y_true, y_pred)
+        per_bin_loss = self.call(y_true, y_pred) # calculates loss for every bin, included padded ones
 
         if sample_weight is not None:
             mask = _prepare_mask(tf.cast(sample_weight, tf.float32))
             per_bin_loss = tf.squeeze(per_bin_loss, axis=-1)
-            per_bin_loss *= mask
-            denominator = tf.maximum(tf.reduce_sum(mask), 1e-7)
-            return tf.reduce_sum(per_bin_loss) / denominator
+            per_bin_loss *= mask # zeroes out loss for padded regions (mask=0 for padded regions, mask=1 for valid regions)
+            denominator = tf.maximum(tf.reduce_sum(mask), 1e-7) # prevents division by zero in case all samples are padded
+            return tf.reduce_sum(per_bin_loss) / denominator # renormalises loss
 
         return tf.reduce_mean(per_bin_loss)
 
@@ -264,14 +276,17 @@ class MaskedPeakBinError(tf.keras.metrics.Metric):
 
         valid_samples = tf.cast(tf.reduce_max(weights, axis=-1) > 0.0, tf.bool)
         masked_predicted = tf.where(weights > 0.0, y_pred, tf.constant(-1e9, y_pred.dtype))
-        # masked_target = tf.where(weights > 0.0, y_true, tf.constant(-1e9, y_true.dtype))
 
-        predicted_indices = tf.cast(tf.argmax(masked_predicted, axis=-1), tf.float32)
+        # picks peak index which corresponds to frequency model predicts to be the resonant
+        predicted_indices = tf.cast(tf.argmax(masked_predicted, axis=-1), tf.float32) 
 
-        clean_target = tf.where(weights > 0.0, y_true, tf.zeros_like(y_true)) # if condition is true, select y_true, else select 0. This ensures that the target is zeroed out in padded regions, which is important for calculating the center of mass correctly.
+        # if condition is true, select y_true, else select 0. This ensures that the target is zeroed out in padded regions, 
+        # which is important for calculating the center of mass correctly.
+        clean_target = tf.where(weights > 0.0, y_true, tf.zeros_like(y_true))
         indices = tf.cast(tf.range(tf.shape(clean_target)[-1]), tf.float32)
 
         # Center of mass = sum(i * y[i]) / sum(y[i]) - works with both binary and gaussian windows
+        # Used to calculate centre of y_true which should correspond to true resonant frequency
         target_indices = tf.math.divide_no_nan(
             tf.reduce_sum(clean_target * indices, axis=-1),
             tf.reduce_sum(clean_target, axis=-1),
@@ -293,7 +308,7 @@ class MaskedPeakBinError(tf.keras.metrics.Metric):
         self.total_error.assign(0.0)
         self.sample_count.assign(0.0)
 
-
+# currently unused, but could be useful for visualizing model performance during training
 class EpochInferenceCallback(tf.keras.callbacks.Callback):
     """Perform inference on fixed samples and save target/prediction plots."""
 

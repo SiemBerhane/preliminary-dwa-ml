@@ -114,7 +114,9 @@ def evaluate_peak_metrics(model_path, data_loader, threshold=0.5):
     bin_errors = []
 
     for inputs, y_true, sample_weights in data_loader:
-        y_pred = model.predict(inputs, verbose=0)
+        y_pred = model(
+            inputs.detach().cpu().numpy(), training=False
+        ).numpy()
         y_true = y_true.numpy() if hasattr(y_true, "numpy") else np.asarray(y_true)
         y_pred = np.asarray(y_pred)
         sample_weights = (

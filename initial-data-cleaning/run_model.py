@@ -20,6 +20,7 @@ import random
 from scipy.signal import windows
 
 # import torch
+import torch
 import tensorflow as tf
 from sklearn.model_selection import train_test_split
 
@@ -85,7 +86,7 @@ def prepare_scan_data(raw_path, proc_path, stage, dataset_name):
     final_df['smoothed_ampl'] = smooth_data(final_df['freq'].values, final_df['baseline_subtracted_ampl'].values)
 
     final_df = final_df.drop(columns=["segment_id", "channel_index", "layer", "stage", "headboardNumber", "side"])
-    final_df.to_pickle(f"datasets/{dataset_name}.pkl")
+    final_df.to_pickle(f"/vols/dune/sb3423/DWA/pickle_datasets/{dataset_name}.pkl")
     
     return final_df
 
@@ -314,16 +315,17 @@ if __name__ == "__main__":
         print("No GPU found...")
         exit(1)
     else:
-        print("GPU found. Proceeding with training...")
+        print(f"GPU with name <{tf.test.gpu_device_name()}> found. Proceeding with training...")
+        # print(torch.cuda.get_device_name(0))
         
     raw_path = "/vols/dune/amh24/APA-DWA-measurements/4ml/scanData/raw/APA_APA30_PostCold_27_01_26/"
     proc_path = "/vols/dune/amh24/APA-DWA-measurements/4ml/scanData/processed/APA30_PostCold_27_01_26.json"
     stage = "DWA Development"
     dataset_name = "APA30_PostCold_27_01_26"
 
-    if os.path.exists(f"datasets/{dataset_name}.pkl"):
+    if os.path.exists(f"/vols/dune/sb3423/DWA/pickle_datasets/{dataset_name}.pkl"):
         print(f"Loading dataset from datasets/{dataset_name}.pkl")
-        df = pd.read_pickle(f"datasets/{dataset_name}.pkl")
+        df = pd.read_pickle(f"/vols/dune/sb3423/DWA/pickle_datasets/{dataset_name}.pkl")
     else:
         print(f"Preparing dataset and saving to datasets/{dataset_name}.pkl")
         df = prepare_scan_data(raw_path, proc_path, stage, dataset_name)
@@ -333,15 +335,20 @@ if __name__ == "__main__":
     df_train, df_test = split_data(df, test_frac=0.2, random_state=42)
 
     search_config = optuna_search.OptunaSearchConfig(
-        n_trials=2,
-        max_records=32,
+        n_trials=1,
+        max_records=None,
         validation_fraction=0.25,
         random_seed=42,
         window_sizes= np.arange(3, 25, 2),
         gaussian_std_range=(1, 30),
+        scaler_names=("minmax", "standard"),
         batch_size=32,
-        epochs=10,
+        epochs=100,
         patience=5,
+        learning_rate=0.001,
+        # learning_rate_range=(1e-5, 1e-2),
+        optimizer_names=("adam",),
+        loss_names=("binary_crossentropy",),
         positive_weight=200.0,
     )
 
@@ -351,7 +358,7 @@ if __name__ == "__main__":
     file_text += f"\nBest trial: {study.best_trial}"
 
     trials_df = study.trials_dataframe(
-        attrs=("number", "value", "params", "user_attrs", "state")
+        attrs=("number", "value", "params", "user_attrs", "state", "training_time", "duration")
     )
     sorted_trials_df = trials_df.sort_values(by="value", ascending=False)
     with open("UNet/optuna_search_results/data_processing/text_files/test_optuna_search_results.txt", "w") as f:
@@ -361,5 +368,6 @@ if __name__ == "__main__":
     with open("UNet/optuna_search_results/data_processing/dataframes/test_optuna_search_results.txt", "w") as f:
         f.write(sorted_trials_df.to_string())
 
-    df_test.to_pickle("datasets/test_df/testing_test_df.pkl")
+    # save test dataframe for future use
+    df_test.to_pickle("/vols/dune/sb3423/DWA/pickle_datasets/test_df/testing_test_df.pkl")
 

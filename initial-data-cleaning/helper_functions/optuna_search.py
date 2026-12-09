@@ -7,7 +7,7 @@ import optuna
 import pandas as pd
 from scipy.signal.windows import gaussian
 from sklearn import preprocessing
-from sklearn.metrics import precision_recall_curve
+from sklearn import metrics 
 import torch
 
 import run_model
@@ -212,9 +212,9 @@ def _best_f1_threshold(model, data_loader, target_threshold=0.5):
     score_parts = []
 
     for inputs, targets, sample_weights in data_loader:
-        predictions = model.predict(
-            inputs.detach().cpu().numpy(), verbose=0
-        )
+        predictions = model(
+            inputs.detach().cpu().numpy(), training=False
+        ).numpy()
         targets = targets.detach().cpu().numpy()
         sample_weights = sample_weights.detach().cpu().numpy()
 
@@ -230,6 +230,7 @@ def _best_f1_threshold(model, data_loader, target_threshold=0.5):
                 "Targets, predictions, and sample weights must have matching shapes."
             )
 
+        # stores y_true and y_pred for all valid bins
         valid = sample_weights > 0
         if np.any(valid):
             true_parts.append(
@@ -248,7 +249,7 @@ def _best_f1_threshold(model, data_loader, target_threshold=0.5):
         )
 
     # used to compute the threshold that maximises F1 score, is used to calculate validation metrics
-    precisions, recalls, thresholds = precision_recall_curve(y_true, y_score)
+    precisions, recalls, thresholds = metrics.precision_recall_curve(y_true, y_score)
     denominator = precisions[:-1] + recalls[:-1]
     f1_scores = np.divide(
         2 * precisions[:-1] * recalls[:-1],
