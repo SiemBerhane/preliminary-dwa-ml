@@ -323,12 +323,24 @@ if __name__ == "__main__":
     stage = "DWA Development"
     dataset_name = "APA30_PostCold_27_01_26"
 
-    if os.path.exists(f"/vols/dune/sb3423/DWA/pickle_datasets/{dataset_name}.pkl"):
-        print(f"Loading dataset from datasets/{dataset_name}.pkl")
-        df = pd.read_pickle(f"/vols/dune/sb3423/DWA/pickle_datasets/{dataset_name}.pkl")
-    else:
-        print(f"Preparing dataset and saving to datasets/{dataset_name}.pkl")
-        df = prepare_scan_data(raw_path, proc_path, stage, dataset_name)
+    # each gpu has a different venv since they have different CUDA versions
+    # tesla requires older versions of tf and therefore older versions of pandas, numpy, etc which causes issues when reading pickle files created with newer versions of these libraries
+    gpu = "tesla" # either tesla or blackwell 
+
+    if gpu == "blackwell":
+        if os.path.exists(f"/vols/dune/sb3423/DWA/pickle_datasets/{dataset_name}.pkl"):
+            print(f"Loading dataset from datasets/{dataset_name}.pkl")
+            df = pd.read_pickle(f"/vols/dune/sb3423/DWA/pickle_datasets/{dataset_name}.pkl")
+        else:
+            print(f"Preparing dataset and saving to datasets/{dataset_name}.pkl")
+            df = prepare_scan_data(raw_path, proc_path, stage, dataset_name)
+    elif gpu == "tesla":
+        if os.path.exists(f"/vols/dune/sb3423/DWA/pickle_datasets/{dataset_name}.parquet"):
+            print(f"Loading dataset from datasets/{dataset_name}.parquet")
+            df = pd.read_parquet(f"/vols/dune/sb3423/DWA/pickle_datasets/{dataset_name}.parquet")
+        else:
+            print(f"Preparing dataset and saving to datasets/{dataset_name}.parquet")
+            df = prepare_scan_data(raw_path, proc_path, stage, dataset_name)
     
     # data centric testing
     # 0.6 train, 0.2 val, 0.2 test as optuna performs [0.8,0.2] split for train-val
@@ -358,7 +370,7 @@ if __name__ == "__main__":
     file_text += f"\nBest trial: {study.best_trial}"
 
     trials_df = study.trials_dataframe(
-        attrs=("number", "value", "params", "user_attrs", "state", "training_time", "duration")
+        attrs=("number", "value", "params", "user_attrs", "state", "duration")
     )
     sorted_trials_df = trials_df.sort_values(by="value", ascending=False)
     with open("UNet/optuna_search_results/data_processing/text_files/test_optuna_search_results.txt", "w") as f:
@@ -370,4 +382,5 @@ if __name__ == "__main__":
 
     # save test dataframe for future use
     df_test.to_pickle("/vols/dune/sb3423/DWA/pickle_datasets/test_df/testing_test_df.pkl")
+    print("Saved test dataframe to /vols/dune/sb3423/DWA/pickle_datasets/test_df/testing_test_df.pkl")
 
