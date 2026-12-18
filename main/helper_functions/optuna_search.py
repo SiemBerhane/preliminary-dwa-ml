@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from pathlib import Path
+import shutil
 from tempfile import TemporaryDirectory
 
 import numpy as np
@@ -58,6 +59,7 @@ class OptunaSearchConfig:
         loss_names (tuple[str, ...]): Tuple of loss function names to consider. Must be a subset of LOSSES=("binary_crossentropy", "mean_squared_error").
         positive_weight (float): Weight for positive samples in the loss function.
         positive_weight_range (tuple[float, float] | None): Optional log-scaled range for tuning the positive weight. If set to None, fixed positive_weight is used instead.
+        best_model_path (str | None): Optional path for saving the best trial's Keras model.
         include_lengths (bool): Whether to include lengths in the model input.
         ampl_proc (str): Method for processing amplitude data. Options are ("raw", "bg_sub", "smooth"). "bg_sub" reproduces plots seen in the DWA DAQ 
     """
@@ -82,6 +84,7 @@ class OptunaSearchConfig:
     )
     positive_weight: float = 200.0
     positive_weight_range: tuple[float, float] | None = None
+    best_model_path: str | None = None
     include_lengths: bool = True
     ampl_proc: str = "bg_sub"
 
@@ -376,6 +379,20 @@ def make_objective(data, config=OptunaSearchConfig()):
                 threshold=best_threshold,
             )
 
+            trial_value = float(threshold_metrics["mean_peak_bin_error"])
+            completed_trials = trial.study.get_trials(
+                deepcopy=False,
+                states=(optuna.trial.TrialState.COMPLETE,),
+            )
+            if config.best_model_path is not None and (
+                not completed_trials or trial_value < trial.study.best_value
+            ):
+                best_model_path = Path(config.best_model_path)
+                best_model_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(model_path, best_model_path)
+                trial.set_user_attr(
+                    "saved_best_model_path", str(best_model_path)
+                )
 
         train_f1_score = _compute_f1_score(
             history["peak_precision"][-1], history["peak_recall"][-1]
@@ -406,7 +423,7 @@ def make_objective(data, config=OptunaSearchConfig()):
         )
         trial.set_user_attr("validation_f1_score", float(val_f1_score))
 
-        return float(threshold_metrics["mean_peak_bin_error"])
+        return trial_value
 
     return objective
 

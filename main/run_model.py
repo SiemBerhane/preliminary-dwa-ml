@@ -372,12 +372,13 @@ if __name__ == "__main__":
         raise Exception("Invalid GPU specified. Please choose either 'blackwell' or 'tesla'.")
         exit(1)
 
+    model_or_data = "model_params" # either "model_params" or "data_params"
     search_config = optuna_search.OptunaSearchConfig(
         n_trials = 50,
         max_records = None,
         validation_fraction = 0.2,
         random_seed = 42,
-        window_sizes= np.arange(3, 25, 2),
+        window_sizes= (np.arange(3, 25, 2)),
         gaussian_std_range=(1, 30),
         window_types = ("binary", "gaussian"),
         scaler_names = ("minmax", "standard"),
@@ -392,6 +393,7 @@ if __name__ == "__main__":
         ),
         positive_weight = 200.0,
         positive_weight_range = (20.0, 2000.0),
+        best_model_path = f"/vols/dune/sb3423/DWA/unet-models/{dataset_name}_{model_or_data}_best.keras",
         include_lengths = True,
         ampl_proc = "bg_sub", 
     )
@@ -405,10 +407,10 @@ if __name__ == "__main__":
         attrs=("number", "value", "params", "user_attrs", "state", "duration")
     )
     sorted_trials_df = trials_df.sort_values(by="value", ascending=False)
-    with open(f"UNet/optuna_search_results/data_processing/text_files/{dataset_name}_optuna_search_results.txt", "w") as f:
+    with open(f"UNet/optuna_search_results/{model_or_data}/text_files/{dataset_name}_optuna_search_results.txt", "w") as f:
         f.write(file_text)
         f.write("\n\n")
 
-    with open(f"UNet/optuna_search_results/data_processing/dataframes/{dataset_name}_optuna_search_results.txt", "w") as f:
+    with open(f"UNet/optuna_search_results/{model_or_data}/dataframes/{dataset_name}_optuna_search_results.txt", "w") as f:
         f.write(sorted_trials_df.to_string())
 
