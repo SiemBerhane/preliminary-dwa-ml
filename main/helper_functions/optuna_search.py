@@ -37,6 +37,31 @@ WINDOW_TYPES = ("gaussian", "binary")
 
 @dataclass(frozen=True)
 class OptunaSearchConfig:
+    """
+    Configuration for Optuna hyperparameter search. This class holds all the parameters that can be tuned during the search process.
+
+    Args:
+        n_trials (int): Number of trials for the Optuna search.
+        max_records (int | None): Maximum number of records to use for the search. If None, all records are used.
+        validation_fraction (float): Fraction of data to use for validation.
+        random_seed (int): Random seed for reproducibility.
+        window_sizes (tuple[int, ...]): Tuple of window sizes to consider. For single window size, use a tuple with one element e.g. (5,).
+        window_types (tuple[str, ...]): Tuple of window types to consider. Must be a subset of WINDOW_TYPES=("binary", "gaussian").
+        scaler_names (tuple[str, ...]): Tuple of scaler names to consider. Must be a subset of SCALERS=("minmax", "standard").
+        gaussian_std_range (tuple[float, float]): Range of standard deviations for Gaussian windows.
+        batch_size (int): Batch size for training.
+        epochs (int): Number of epochs for training.
+        patience (int): Number of epochs with no improvement after which training will be stopped.
+        learning_rate (float | None): Fixed learning rate. If None, learning rate will be tuned within learning_rate_range.
+        learning_rate_range (tuple[float, float]): Range of learning rates to consider if learning_rate is None.
+        optimizer_names (tuple[str, ...]): Tuple of optimizer names to consider. Must be a subset of OPTIMIZERS=("adam", "adamw", "rmsprop", "sgd").
+        loss_names (tuple[str, ...]): Tuple of loss function names to consider. Must be a subset of LOSSES=("binary_crossentropy", "mean_squared_error").
+        positive_weight (float): Weight for positive samples in the loss function.
+        positive_weight_range (tuple[float, float] | None): Optional log-scaled range for tuning the positive weight. If set to None, fixed positive_weight is used instead.
+        include_lengths (bool): Whether to include lengths in the model input.
+        ampl_proc (str): Method for processing amplitude data. Options are ("raw", "bg_sub", "smooth"). "bg_sub" reproduces plots seen in the DWA DAQ 
+    """
+    
     n_trials: int = 3
     max_records: int | None = 32
     validation_fraction: float = 0.25
@@ -45,7 +70,6 @@ class OptunaSearchConfig:
     window_types: tuple[str, ...] = WINDOW_TYPES
     scaler_names: tuple[str, ...] = ("minmax", "standard")
     gaussian_std_range: tuple[float, float] = (1.0, 10.0)
-    kfolds: int = 5
     batch_size: int = 4
     epochs: int = 100
     patience: int = 6
@@ -57,6 +81,7 @@ class OptunaSearchConfig:
         "mean_squared_error",
     )
     positive_weight: float = 200.0
+    positive_weight_range: tuple[float, float] | None = None
     include_lengths: bool = True
     ampl_proc: str = "bg_sub"
 
@@ -109,6 +134,19 @@ class OptunaSearchConfig:
             )
         if self.learning_rate is not None and self.learning_rate <= 0:
             raise ValueError("learning_rate must be positive when specified.")
+        if self.positive_weight <= 0:
+            raise ValueError("positive_weight must be positive.")
+        if self.positive_weight_range is not None:
+            positive_weight_low, positive_weight_high = (
+                self.positive_weight_range
+            )
+            if (
+                positive_weight_low <= 0
+                or positive_weight_high < positive_weight_low
+            ):
+                raise ValueError(
+                    "positive_weight_range must contain positive ordered bounds."
+                )
         if not self.optimizer_names:
             raise ValueError("At least one optimizer must be configured.")
         unknown_optimizers = set(self.optimizer_names) - OPTIMIZERS.keys()
@@ -142,9 +180,22 @@ def _suggest_model_parameters(trial, config):
     )
     loss_name = trial.suggest_categorical("loss_function", config.loss_names)
 
+    if loss_name == "binary_crossentropy":
+        positive_weight = config.positive_weight
+        if config.positive_weight_range is not None:
+            positive_weight = trial.suggest_float(
+                "positive_weight",
+                config.positive_weight_range[0],
+                config.positive_weight_range[1],
+                log=True,
+            )
+        loss = LOSSES[loss_name](positive_weight=positive_weight)
+    else:
+        loss = LOSSES[loss_name]()
+
     return (
         OPTIMIZERS[optimizer_name](learning_rate=learning_rate),
-        LOSSES[loss_name](),
+        loss,
     )
 
 
@@ -365,6 +416,7 @@ def run_optuna_search(data, config=OptunaSearchConfig()):
     study = optuna.create_study(
         direction="minimize",
         sampler=optuna.samplers.TPESampler(seed=config.random_seed),
+        pruner=optuna.pruners.MedianPruner(n_startup_trials=5, n_warmup_steps=10)
     )
     study.optimize(
         make_objective(data, config),

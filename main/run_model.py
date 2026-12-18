@@ -341,27 +341,59 @@ if __name__ == "__main__":
         else:
             print(f"Preparing dataset and saving to datasets/{dataset_name}.parquet")
             df = prepare_scan_data(raw_path, proc_path, stage, dataset_name)
+    else:
+        raise Exception("Invalid GPU specified. Please choose either 'blackwell' or 'tesla'.")
+        exit(1)
     
     # data centric testing
     # 0.6 train, 0.2 val, 0.2 test as optuna performs [0.8,0.2] split for train-val
-    df_train, df_test = split_data(df, test_frac=0.2, random_state=42)
+    if gpu == "blackwell":
+        if os.path.exists(f"/vols/dune/sb3423/DWA/pickle_datasets/training_df/{dataset_name}_train.pkl") and os.path.exists(f"/vols/dune/sb3423/DWA/pickle_datasets/test_df/{dataset_name}_test.pkl"):
+            print(f"Loading training and test datasets from datasets/training_df/{dataset_name}_train.pkl and datasets/test_df/{dataset_name}_test.pkl")
+            df_train = pd.read_pickle(f"/vols/dune/sb3423/DWA/pickle_datasets/training_df/{dataset_name}_train.pkl")
+            df_test = pd.read_pickle(f"/vols/dune/sb3423/DWA/pickle_datasets/test_df/{dataset_name}_test.pkl")
+        else:
+            print(f"Splitting dataset into training and test datasets and saving to datasets/training_df/{dataset_name}_train.pkl and datasets/test_df/{dataset_name}_test.pkl")
+            df_train, df_test = split_data(df, test_frac=0.2, random_state=42)
+            df_train.to_pickle(f"/vols/dune/sb3423/DWA/pickle_datasets/training_df/{dataset_name}_train.pkl")
+            df_test.to_pickle(f"/vols/dune/sb3423/DWA/pickle_datasets/test_df/{dataset_name}_test.pkl")
+
+    elif gpu == "tesla":
+        if os.path.exists(f"/vols/dune/sb3423/DWA/pickle_datasets/training_df/{dataset_name}_train.parquet") and os.path.exists(f"/vols/dune/sb3423/DWA/pickle_datasets/test_df/{dataset_name}_test.parquet"):
+            print(f"Loading training and test datasets from datasets/training_df/{dataset_name}_train.parquet and datasets/test_df/{dataset_name}_test.parquet")
+            df_train = pd.read_parquet(f"/vols/dune/sb3423/DWA/pickle_datasets/training_df/{dataset_name}_train.parquet")
+            df_test = pd.read_parquet(f"/vols/dune/sb3423/DWA/pickle_datasets/test_df/{dataset_name}_test.parquet")
+        else:
+            print(f"Splitting dataset into training and test datasets and saving to datasets/training_df/{dataset_name}_train.parquet and datasets/test_df/{dataset_name}_test.parquet")
+            df_train, df_test = split_data(df, test_frac=0.2, random_state=42)
+            df_train.to_parquet(f"/vols/dune/sb3423/DWA/pickle_datasets/training_df/{dataset_name}_train.parquet", index=False)
+            df_test.to_parquet(f"/vols/dune/sb3423/DWA/pickle_datasets/test_df/{dataset_name}_test.parquet", index=False)
+    else:
+        raise Exception("Invalid GPU specified. Please choose either 'blackwell' or 'tesla'.")
+        exit(1)
 
     search_config = optuna_search.OptunaSearchConfig(
-        n_trials=1,
-        max_records=None,
-        validation_fraction=0.25,
-        random_seed=42,
+        n_trials = 50,
+        max_records = None,
+        validation_fraction = 0.2,
+        random_seed = 42,
         window_sizes= np.arange(3, 25, 2),
         gaussian_std_range=(1, 30),
-        scaler_names=("minmax", "standard"),
-        batch_size=32,
-        epochs=100,
-        patience=5,
-        learning_rate=0.001,
-        # learning_rate_range=(1e-5, 1e-2),
-        optimizer_names=("adam",),
-        loss_names=("binary_crossentropy",),
-        positive_weight=200.0,
+        window_types = ("binary", "gaussian"),
+        scaler_names = ("minmax", "standard"),
+        batch_size = 4,
+        epochs = 100,
+        patience = 5,
+        learning_rate = 1e-3,
+        learning_rate_range = (1e-5, 1e-2), # only used if learning_rate is None
+        optimizer_names = ("adam",),
+        loss_names = (
+            "binary_crossentropy",
+        ),
+        positive_weight = 200.0,
+        positive_weight_range = (20.0, 2000.0),
+        include_lengths = True,
+        ampl_proc = "bg_sub", 
     )
 
     study = optuna_search.run_optuna_search(df_train, search_config)
@@ -373,14 +405,10 @@ if __name__ == "__main__":
         attrs=("number", "value", "params", "user_attrs", "state", "duration")
     )
     sorted_trials_df = trials_df.sort_values(by="value", ascending=False)
-    with open("UNet/optuna_search_results/data_processing/text_files/test_optuna_search_results.txt", "w") as f:
+    with open(f"UNet/optuna_search_results/data_processing/text_files/{dataset_name}_optuna_search_results.txt", "w") as f:
         f.write(file_text)
         f.write("\n\n")
 
-    with open("UNet/optuna_search_results/data_processing/dataframes/test_optuna_search_results.txt", "w") as f:
+    with open(f"UNet/optuna_search_results/data_processing/dataframes/{dataset_name}_optuna_search_results.txt", "w") as f:
         f.write(sorted_trials_df.to_string())
-
-    # save test dataframe for future use
-    df_test.to_pickle("/vols/dune/sb3423/DWA/pickle_datasets/test_df/testing_test_df.pkl")
-    print("Saved test dataframe to /vols/dune/sb3423/DWA/pickle_datasets/test_df/testing_test_df.pkl")
 
