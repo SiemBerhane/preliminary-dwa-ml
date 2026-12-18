@@ -22,7 +22,7 @@ def train_keras_model(model, data_loader, epochs, save_model_path, optim, loss,
         epochs: Number of epochs to train the model.
         save_model_path: Path to save the trained model.
         optim: Optimizer to use for training.
-        loss: Loss function to use for training.
+        loss: Loss function to use for training. if loss is tf.keras.losses.BinaryCrossentropy, it will be replaced with MaskedWeightedBinaryCrossentropy
         batch_size: Batch size for training.
         patience: Number of epochs with no improvement after which training will be stopped.
     

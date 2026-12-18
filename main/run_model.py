@@ -381,7 +381,7 @@ if __name__ == "__main__":
         gaussian_std_range=(1, 30),
         window_types = ("binary", "gaussian"),
         scaler_names = ("minmax", "standard"),
-        batch_size = 4,
+        batch_size = 32,
         epochs = 100,
         patience = 5,
         learning_rate = 1e-3,
